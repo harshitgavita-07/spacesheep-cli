@@ -81,3 +81,37 @@ test("in GitHub Actions a retitled site still deploys to its committed pin", asy
   try { await deploy(client, dir, {}, () => {}); } finally { global.fetch = realFetch; if (prev === undefined) delete process.env.GITHUB_ACTIONS; else process.env.GITHUB_ACTIONS = prev; }
   assert.equal(calls.find(([n]) => n === "deploy")[1].uuid, "site-id");
 });
+
+test("a deploy of a page with no <title> keeps the pin's last title, so the guard still fires next time", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ss-pin-notitle-"));
+  const pinPath = path.join(dir, ".spacesheep.json");
+  fs.writeFileSync(path.join(dir, "index.html"), "<html><head><title>DVFS brief</title></head><body>v1</body></html>");
+  fs.writeFileSync(pinPath, JSON.stringify({ space: "abc", url: "https://spacesheep.dev/@y/dvfs-brief", page_title: "DVFS brief" }));
+  const calls = [];
+  const client = { call: async (name, args) => {
+    calls.push([name, args]);
+    if (name === "list_versions") return {};
+    if (name === "stage_begin") return { upload_url: "https://stage.example/u", plan: "pro", limits: { max_files: 12000 } };
+    return { uuid: "abc", url: "https://spacesheep.dev/@y/dvfs-brief" };
+  } };
+  const realFetch = global.fetch;
+  global.fetch = async () => ({ ok: true, json: async () => ({ sha: "s1" }) });
+  const prev = process.env.GITHUB_ACTIONS;
+  delete process.env.GITHUB_ACTIONS;
+  try {
+    // A build with no <title> goes out (there is nothing to compare), and the pin keeps
+    // the last title it could check: erasing it here would disarm the guard for good.
+    fs.writeFileSync(path.join(dir, "index.html"), "<html><body>build output</body></html>");
+    await deploy(client, dir, {}, () => {});
+    const after = JSON.parse(fs.readFileSync(pinPath, "utf-8"));
+    assert.equal(after.page_title, "DVFS brief");
+
+    // So the next different page from this folder is still refused, not published over it.
+    fs.writeFileSync(path.join(dir, "index.html"), "<html><head><title>ET-SoC1 hot line</title></head><body>new</body></html>");
+    await assert.rejects(deploy(client, dir, {}, () => {}), /pinned to https:\/\/spacesheep\.dev\/@y\/dvfs-brief/);
+    assert.deepEqual(calls.filter(([n]) => n === "deploy").map(([, a]) => a.uuid), ["abc"]);
+  } finally {
+    global.fetch = realFetch;
+    if (prev !== undefined) process.env.GITHUB_ACTIONS = prev;
+  }
+});
